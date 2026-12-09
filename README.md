@@ -1130,6 +1130,14 @@ let Some(idx) = b.try_add_constant(Value::str("hello")) else {
 `try_add_name` behaves the same for the name pool. Prefer both in any frontend
 whose input size is not bounded at compile time.
 
+`try_intern_constant` is the same call with string interning: a string equal
+to one it already added returns the existing index, as `add_name` does for
+names. The limit then counts distinct strings, so generated code that repeats
+the same literals (a completion function that lists the same option specs
+under every subcommand) stays well below it. Other constant kinds always take
+a new slot. It is opt-in because a repeated string no longer gets its own
+index; that is safe for a frontend that never writes a constant after adding it.
+
 ---
 
 ## [0xFF] LICENSE

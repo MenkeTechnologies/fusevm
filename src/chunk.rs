@@ -299,15 +299,19 @@ impl Chunk {
 pub struct ChunkBuilder {
     chunk: Chunk,
     name_map: std::collections::HashMap<String, u16>,
+    /// String constant → its pool index, for
+    /// [`ChunkBuilder::try_intern_constant`].
+    str_const_map: std::collections::HashMap<std::sync::Arc<String>, u16>,
 }
 
 impl ChunkBuilder {
-    /// Construct a fresh builder with an empty chunk + an empty name
-    /// intern table.
+    /// Construct a fresh builder with an empty chunk and empty name and
+    /// string-constant intern tables.
     pub fn new() -> Self {
         Self {
             chunk: Chunk::new(),
             name_map: std::collections::HashMap::new(),
+            str_const_map: std::collections::HashMap::new(),
         }
     }
 
@@ -362,6 +366,29 @@ impl ChunkBuilder {
         }
         self.chunk.constants.push(val);
         Some(idx as u16)
+    }
+
+    /// [`ChunkBuilder::try_add_constant`], except that a string equal to one
+    /// an earlier call interned returns that entry's index instead of taking
+    /// a new slot. The limit then counts distinct strings, not emitted ones:
+    /// a generated completion function that repeats the same option specs
+    /// under every subcommand stays far below it. Other values always take a
+    /// new slot.
+    ///
+    /// Opt-in because it changes which index a repeated string gets. Sharing
+    /// a slot is safe for a frontend that never writes a constant after
+    /// adding it.
+    pub fn try_intern_constant(&mut self, val: Value) -> Option<u16> {
+        let Value::Str(s) = &val else {
+            return self.try_add_constant(val);
+        };
+        if let Some(&idx) = self.str_const_map.get(s) {
+            return Some(idx);
+        }
+        let s = std::sync::Arc::clone(s);
+        let idx = self.try_add_constant(val)?;
+        self.str_const_map.insert(s, idx);
+        Some(idx)
     }
 
     /// Add a constant to the pool, return its index.
@@ -546,6 +573,30 @@ mod tests {
         let outer = b.build();
         assert_eq!(idx, 0);
         assert_eq!(outer.sub_chunks[0].ops, vec![Op::LoadInt(7)]);
+    }
+
+    /// An interned string reuses its slot; a full pool still answers for a
+    /// string it already holds and refuses a new one. Non-string values and
+    /// strings added with `try_add_constant` are not interned.
+    #[test]
+    fn interned_string_constants_share_one_slot() {
+        let mut b = ChunkBuilder::new();
+        let a = b.try_intern_constant(Value::str("--manifest-path")).unwrap();
+        let i = b.try_intern_constant(Value::Int(1)).unwrap();
+        assert_eq!(b.try_intern_constant(Value::str("--manifest-path")), Some(a));
+        assert_ne!(b.try_intern_constant(Value::str("--help")), Some(a));
+        assert_ne!(b.try_intern_constant(Value::Int(1)), Some(i));
+        assert_ne!(b.try_add_constant(Value::str("--manifest-path")), Some(a));
+
+        let mut full = ChunkBuilder::new();
+        for k in 0..ChunkBuilder::MAX_POOL {
+            assert_eq!(full.try_intern_constant(Value::str(format!("s{k}"))), Some(k as u16));
+        }
+        assert_eq!(full.try_intern_constant(Value::str("s7")), Some(7));
+        assert_eq!(full.try_intern_constant(Value::str("new")), None);
+        let chunk = full.build();
+        assert_eq!(chunk.constants.len(), ChunkBuilder::MAX_POOL);
+        assert_eq!(chunk.constants[7], Value::str("s7"));
     }
 
     #[test]
